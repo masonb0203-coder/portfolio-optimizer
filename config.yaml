@@ -1,0 +1,32 @@
+# Portfolio-optimizer configuration. Every default the code uses lives here.
+# The demo ships with the synthetic provider so it runs with no API key and
+# no network; swap the provider (and tickers) to use your own data.
+
+provider: synthetic          # synthetic | csv | yfinance | eodhd
+csv_path: data/prices.csv    # used only when provider = csv
+seed: 7                      # synthetic-provider seed
+
+# Example universe. With provider = synthetic these are just labels;
+# with a real provider, replace them with the tickers you want.
+tickers:
+  - ASSET_01
+  - ASSET_02
+  - ASSET_03
+  - ASSET_04
+  - ASSET_05
+  - ASSET_06
+  - ASSET_07
+  - ASSET_08
+  - ASSET_09
+  - ASSET_10
+
+lookback_years: 8            # price history to load
+rf: 0.04                     # annual risk-free rate for Sharpe/objectives
+max_weight: 0.30             # per-position cap (long-only, fully invested)
+cov_estimator: lw_cc         # lw_cc (Ledoit-Wolf) | mp_clip (Marchenko-Pastur)
+
+backtest:
+  train_days: 756            # rolling estimation window (trading days)
+  rebal_days: 63             # rebalance every N trading days
+  transaction_cost: 0.0005   # per side, charged on one-way turnover
+  min_train_obs: 252         # price-days before an asset may receive weight
