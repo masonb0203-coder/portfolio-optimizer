@@ -15,7 +15,8 @@ inverse_variance_weights(cov_mat)               → np.ndarray
 run_optimization(prices, rf, max_weight,
                  n_frontier, trading_days,
                  cov_estimator)                  → dict
-run_backtest(prices, strategies, config)        → (results, rebal_logs)
+run_backtest(prices, train_days, rebal_days,
+             transaction_cost, max_weight, rf)  → (results, rebal_logs)
 compute_metrics(pv_series, rf)                  → dict
 """
 
@@ -60,8 +61,7 @@ def fetch_prices(tickers: list[str], lookback_years: int,
     ``dropped_out``, when provided, is extended with the tickers this
     function DELIBERATELY dropped as stale/delisted — a deterministic
     verdict given the data, unlike a symbol yfinance simply returned
-    nothing for (which may be a transient outage). Callers that cache the
-    panel (datacache) use this to tell intentional drops from failures.
+    nothing for (which may be a transient outage).
 
     Raises
     ------
@@ -312,7 +312,16 @@ def bl_equilibrium(
     """
     caps = []
     for t in tickers:
-        info = yf.Ticker(t).info
+        try:
+            info = yf.Ticker(t).info or {}
+        except Exception as exc:  # noqa: BLE001 — offline, rate limit, bad symbol
+            # A prior built from the caps that DID load would silently give
+            # the failed name zero weight; use an equal-weight prior for all.
+            warnings.warn(f"market-cap lookup failed for {t} "
+                          f"({type(exc).__name__}); using an equal-weight "
+                          "prior for every ticker.")
+            return bl_equilibrium_from_weights(
+                cov_clean, np.ones(len(tickers)) / len(tickers), mu_vec, rf)
         cap  = (
             info.get("marketCap")
             or info.get("totalAssets")
@@ -464,6 +473,7 @@ def run_optimization(
     trading_days: int = TRADING_DAYS,
     *,
     cov_estimator: str = "lw_cc",
+    market_caps: bool = True,
 ) -> dict:
     """
     Run all three optimisation phases on the supplied price data.
@@ -488,6 +498,12 @@ def run_optimization(
 
     Phase 1 always shows the raw sample Σ regardless of this setting — it is
     the teaching contrast, not a delivered portfolio.
+
+    ``market_caps=True`` anchors the BL prior on market caps looked up
+    through yfinance (network; any failed lookup falls back to an
+    equal-weight prior with a warning). ``market_caps=False`` anchors it on
+    equal weights and makes no network call — the choice for synthetic
+    panels, whose column names are not real symbols.
     """
     tickers = list(prices.columns)
     n       = len(tickers)
@@ -525,7 +541,11 @@ def run_optimization(
     sigma_id = sigma_hash(cov_clean)
 
     # ── BL equilibrium ────────────────────────────────────────────────────────
-    w_mkt, delta, pi = bl_equilibrium(cov_clean, tickers, mu_vec, rf)
+    if market_caps:
+        w_mkt, delta, pi = bl_equilibrium(cov_clean, tickers, mu_vec, rf)
+    else:
+        w_mkt, delta, pi = bl_equilibrium_from_weights(
+            cov_clean, np.ones(n) / n, mu_vec, rf)
     assert_sigma_unchanged(cov_clean, sigma_id, "bl_equilibrium")
 
     def _phase_results(mu, cov, cap):
@@ -764,11 +784,7 @@ def compute_metrics(pv_series: pd.Series, rf: float,
         total_return, cagr, volatility, sharpe, max_drawdown, calmar
 
     Sharpe uses arithmetic daily excess returns, annualised by √periods —
-    the same convention as ``validation.sharpe_ratio`` and the annualised
-    twin of ``validation.periodic_sharpe_ratio``, so this table ranks
-    consistently with the study's winner selection and plots. (The old
-    CAGR-based Sharpe double-penalised volatility and could rank universes
-    differently from the DSR verdict printed alongside it.)
+    the same convention as ``tools/engine_metrics.annualized_sharpe``.
     """
     rets     = pv_series.pct_change().dropna()
     n_years  = (len(pv_series) - 1) / trading_days      # return periods, not prices

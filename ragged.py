@@ -18,16 +18,17 @@ compute_stats_ragged(prices, trading_days)       → (log_returns, mu, cov)
     # slightly non-PSD)
 run_backtest_ragged(prices, train_days, rebal_days, transaction_cost,
                     max_weight, rf, trading_days, min_train_obs,
-                    include, eligible)
+                    include, eligible, cov_estimator)
     → (results, rebal_logs)   # optimizer.run_backtest's 5 strategy labels
                               # + the ERC delivery leg (ERC_LABEL)
     # eligible: optional per-rebalance selectability mask
     # {rebalance Timestamp: tuple of tickers} — dynamic re-selection support
 
-Equivalence contract (tested in tests/test_ragged.py): on a fully
+Equivalence contract (tested in tests/test_backtest_estimators.py): on a fully
 rectangular panel with min_train_obs ≤ the realized training-window
 length, ``run_backtest_ragged`` reproduces ``optimizer.run_backtest``
-EXACTLY on the five shared legs — same trades, same equity curves. The
+on the five shared legs — same trades, same equity curves, to
+floating-point rounding (the test allows rtol 1e-10). The
 ragged engine is a strict generalization, not a re-implementation of the
 math. The sixth leg, "Phase 4 — ERC", exists only here:
 an Equal-Risk-Contribution delivery layer that actually carries the
@@ -48,6 +49,28 @@ from optimizer import TRADING_DAYS
 # does not exist in optimizer.run_backtest — the equivalence contract
 # covers the five shared legs only.
 ERC_LABEL = "Phase 4 — ERC"
+
+# Covariance estimators the walk-forward engine accepts. "mp_clip" is the
+# historical behavior and stays the default, so existing callers are
+# bit-identical; "lw_cc" is the Ledoit-Wolf constant-correlation estimator
+# that ``optimizer.run_optimization`` already offers.
+BACKTEST_ESTIMATORS = ("mp_clip", "lw_cc")
+
+
+def _clean_train_cov(cov_train, train_log_ret, n_live, T_train,
+                     estimator, trading_days):
+    """Training-window Σ for the cleaned legs (p2, p3, erc)."""
+    if estimator == "mp_clip":
+        cov_c, _ = optimizer.pca_clean_cov(cov_train, n_live, T_train)
+        return cov_c
+    if estimator == "lw_cc":
+        if n_live < 2:          # LW-CC needs >= 2 assets; nothing to shrink
+            return cov_train
+        import cov_estimators   # lazy, mirrors optimizer.run_optimization
+        sigma, _ = cov_estimators.lw_constant_correlation(train_log_ret)
+        return sigma * trading_days
+    raise ValueError(f"unknown cov_estimator {estimator!r}; expected one of "
+                     f"{BACKTEST_ESTIMATORS}.")
 
 
 # ── 1. NaN-aware statistics ───────────────────────────────────────────────────
@@ -74,8 +97,7 @@ def compute_stats_ragged(
     - ``cov_mat``: PAIRWISE-complete sample covariance (pandas ``.cov()``),
       annualised. Each entry uses the overlap of the two columns involved.
       A pairwise matrix is not guaranteed positive semi-definite; consumers
-      that need PSD must repair it (``selector.nearest_psd_correlation``)
-      or clip eigenvalues (``selector.effective_rank`` already does).
+      that need PSD must repair it or clip its eigenvalues.
       Entries are NaN only for pairs with < 2 overlapping observations.
     """
     log_returns = log_returns_ragged(prices)
@@ -254,6 +276,7 @@ def _backtest_single_ragged(
     min_train_obs: int = TRADING_DAYS,
     bench_col: int = 0,
     eligible: dict | None = None,
+    cov_estimator: str = "mp_clip",
 ) -> tuple[pd.Series, list[dict]]:
     """Rolling out-of-sample backtest for one strategy on a RAGGED panel.
 
@@ -350,8 +373,9 @@ def _backtest_single_ragged(
                 w_live = optimizer._max_sharpe(mu_train, cov_train, n_live, rf, 1.0)
 
             elif strategy == "p2":
-                cov_c, _ = optimizer.pca_clean_cov(cov_train, n_live, T_train)
-                w_live   = optimizer._max_sharpe(mu_train, cov_c, n_live, rf, 1.0)
+                cov_c  = _clean_train_cov(cov_train, train_log_ret, n_live,
+                                          T_train, cov_estimator, trading_days)
+                w_live = optimizer._max_sharpe(mu_train, cov_c, n_live, rf, 1.0)
 
             elif strategy == "p3":
                 if n_live * max_weight < 1.0:
@@ -361,7 +385,8 @@ def _backtest_single_ragged(
                     # silently exceeding the advertised cap.
                     w_live = np.full(n_live, max_weight)
                 else:
-                    cov_c, _       = optimizer.pca_clean_cov(cov_train, n_live, T_train)
+                    cov_c          = _clean_train_cov(cov_train, train_log_ret, n_live,
+                                                      T_train, cov_estimator, trading_days)
                     w_prior        = optimizer.inverse_variance_weights(cov_train)
                     _, _, pi_train = optimizer.bl_equilibrium_from_weights(
                         cov_c, w_prior, mu_train, rf)
@@ -377,8 +402,9 @@ def _backtest_single_ragged(
                     # Same training-window cleaned covariance the p3 leg
                     # uses (reuse the estimation path, change only the
                     # weighting objective).
-                    cov_c, _ = optimizer.pca_clean_cov(cov_train, n_live, T_train)
-                    w_live   = _erc_weights(cov_c, n_live, max_weight)
+                    cov_c  = _clean_train_cov(cov_train, train_log_ret, n_live,
+                                              T_train, cov_estimator, trading_days)
+                    w_live = _erc_weights(cov_c, n_live, max_weight)
 
             else:
                 w_live = np.ones(n_live) / n_live
@@ -444,6 +470,7 @@ def run_backtest_ragged(
     min_train_obs: int = TRADING_DAYS,
     include: tuple[str, ...] | None = None,
     eligible: dict | None = None,
+    cov_estimator: str = "mp_clip",
 ) -> tuple[dict, dict]:
     """Ragged-panel counterpart of ``optimizer.run_backtest``: its five
     strategy labels plus the ERC delivery leg (``ERC_LABEL``),
@@ -464,7 +491,15 @@ def run_backtest_ragged(
 
     The buy-and-hold leg holds VTI when present, otherwise the first
     column, and its label names the asset actually held.
+
+    ``cov_estimator`` selects the cleaned Σ of the p2, p3 and ERC legs at
+    every rebalance: ``"mp_clip"`` (default, Marchenko-Pastur clipping, the
+    historical behavior) or ``"lw_cc"`` (Ledoit-Wolf constant correlation).
+    The p1, equal-weight and buy-and-hold legs do not use it.
     """
+    if cov_estimator not in BACKTEST_ESTIMATORS:
+        raise ValueError(f"unknown cov_estimator {cov_estimator!r}; expected "
+                         f"one of {BACKTEST_ESTIMATORS}.")
     tickers      = list(prices.columns)
     bench_ticker = "VTI" if "VTI" in tickers else tickers[0]
     bench_col    = tickers.index(bench_ticker)
@@ -503,6 +538,7 @@ def run_backtest_ragged(
             min_train_obs = min_train_obs,
             bench_col     = bench_col,
             eligible      = eligible,
+            cov_estimator = cov_estimator,
         )
         results[label]    = pv
         rebal_logs[label] = log
