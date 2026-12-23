@@ -32,8 +32,8 @@ floating-point rounding (the test allows rtol 1e-10). The
 ragged engine is a strict generalization, not a re-implementation of the
 math. The sixth leg, "Phase 4 — ERC", exists only here:
 an Equal-Risk-Contribution delivery layer that actually carries the
-diversification the selector chose, instead of concentrating it to the
-position cap the way max-Sharpe-on-BL-Π does.
+diversification the selector chose. (Max-Sharpe on the BL prior returns that
+prior, the inverse-variance portfolio, until a position cap binds.)
 """
 
 import sys
@@ -390,7 +390,8 @@ def _backtest_single_ragged(
                     w_prior        = optimizer.inverse_variance_weights(cov_train)
                     _, _, pi_train = optimizer.bl_equilibrium_from_weights(
                         cov_c, w_prior, mu_train, rf)
-                    w_live         = optimizer._max_sharpe(pi_train, cov_c, n_live, rf, max_weight)
+                    # Π is an excess return; _max_sharpe subtracts rf itself.
+                    w_live         = optimizer._max_sharpe(rf + pi_train, cov_c, n_live, rf, max_weight)
 
             elif strategy == "erc":
                 if n_live * max_weight < 1.0:

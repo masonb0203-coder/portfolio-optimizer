@@ -259,6 +259,17 @@ def bl_equilibrium_from_weights(
     live caps for prospective use, or backtest-safe anchors like
     ``inverse_variance_weights`` (historical caps are not observable).
 
+    Π is an EXCESS return: δ is built from the prior's return minus ``rf``, so
+    ``w·Π`` is already net of the risk-free rate. ``_max_sharpe`` and the
+    frontier work in total returns (they subtract ``rf`` themselves), so hand
+    them ``rf + pi``. Passing bare ``pi`` subtracts ``rf`` twice; when that
+    makes every asset look worse than cash, "max Sharpe" turns into
+    "max volatility".
+
+    With no investor views the uncapped max-Sharpe portfolio of
+    ``rf + pi`` is ``w_mkt`` itself, for any positive-definite Σ: the
+    optimizer returns its prior, and Σ matters only where a cap binds.
+
     Returns (w_mkt, delta, pi) — same shape as ``bl_equilibrium``.
     """
     w_mkt = np.asarray(w_mkt, dtype=float)
@@ -278,13 +289,23 @@ def inverse_variance_weights(cov_mat: np.ndarray) -> np.ndarray:
     exposes as of TODAY (using them at historical rebalances is look-ahead).
     Assets with non-finite or non-positive variance get zero weight; if none
     have a valid variance, falls back to equal weight.
+
+    For RISKY assets only. A cash-like fund (T-bills) has almost no variance
+    and would take nearly the whole prior, although its expected excess
+    return is zero by definition; ``rf`` already represents cash. Leave such
+    funds out of the panel (``cash_tickers`` in config.yaml).
     """
     var = np.diag(np.asarray(cov_mat, dtype=float)).astype(float).copy()
     bad = ~np.isfinite(var) | (var <= 0)
     if bad.all():
         return np.ones(len(var)) / len(var)
     inv = np.where(bad, 0.0, 1.0 / np.where(bad, 1.0, var))
-    return inv / inv.sum()
+    w = inv / inv.sum()
+    if len(w) > 2 and w.max() > 0.9:
+        warnings.warn(f"inverse_variance_weights: one asset takes {w.max():.0%} "
+                      "of the prior. If it is a cash-like fund, list it under "
+                      "cash_tickers in config.yaml.")
+    return w
 
 
 def bl_equilibrium(
@@ -308,7 +329,7 @@ def bl_equilibrium(
     -------
     w_mkt : np.ndarray  market cap weights (sum to 1)
     delta : float       risk aversion coefficient
-    pi    : np.ndarray  equilibrium return vector
+    pi    : np.ndarray  equilibrium EXCESS return vector (net of rf)
     """
     caps = []
     for t in tickers:
@@ -359,8 +380,17 @@ def _check_cap_feasible(n, max_weight):
 
 
 def _max_sharpe(mu_vec, cov_mat, n, rf, max_weight=1.0):
-    """Find the maximum Sharpe ratio portfolio via SLSQP."""
+    """Find the maximum Sharpe ratio portfolio via SLSQP.
+
+    ``mu_vec`` holds TOTAL expected returns; ``rf`` is subtracted here, once.
+    Warns when no feasible portfolio is expected to beat ``rf``: the ratio is
+    then negative everywhere and its maximum is a high-volatility portfolio,
+    not an efficient one."""
     _check_cap_feasible(n, max_weight)
+    if _max_feasible_return(mu_vec, max_weight) <= rf:
+        warnings.warn("_max_sharpe: no feasible portfolio has an expected "
+                      "return above rf; the solution favours volatility and "
+                      "is not a meaningful max-Sharpe portfolio.")
     bounds     = tuple((0.0, max_weight) for _ in range(n))
     constraint = {"type": "eq", "fun": lambda w: w.sum() - 1.0}
     w0         = np.ones(n) / n
@@ -574,7 +604,8 @@ def run_optimization(
     # Phase 2 — Σ_clean, historical μ, no cap
     phase2 = _phase_results(mu_vec, cov_clean, 1.0)
     # Phase 3 — Σ_clean, BL Π, position cap
-    phase3 = _phase_results(pi,     cov_clean, max_weight)
+    #           (Π is an excess return; the solvers take total returns)
+    phase3 = _phase_results(rf + pi, cov_clean, max_weight)
     assert_sigma_unchanged(cov_clean, sigma_id, "phase2/phase3 optimiser solves")
 
     result = {
@@ -674,7 +705,7 @@ def _backtest_single(
             cov_c, _       = pca_clean_cov(cov_train, n, T_train)
             w_prior        = inverse_variance_weights(cov_train)
             _, _, pi_train = bl_equilibrium_from_weights(cov_c, w_prior, mu_train, rf)
-            new_w          = _max_sharpe(pi_train, cov_c, n, rf, max_weight)
+            new_w          = _max_sharpe(rf + pi_train, cov_c, n, rf, max_weight)
 
         else:
             new_w = np.ones(n) / n

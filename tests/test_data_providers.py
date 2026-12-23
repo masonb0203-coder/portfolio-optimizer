@@ -81,3 +81,14 @@ def test_make_provider_dispatch(tmp_path):
                       dp.CSVProvider)
     with pytest.raises(ValueError, match="unknown provider"):
         dp.make_provider("nope")
+
+
+@pytest.mark.parametrize("cash", [["BIL"], "BIL", ["bil.us"], ["SGOV", "bil"]])
+def test_split_cash_ignores_case_and_exchange_suffix(cash):
+    for name in ("BIL", "bil", "BIL.US"):
+        assert dp.split_cash(["VTI", name, "BILS"], cash) == (["VTI", "BILS"], [name])
+
+
+@pytest.mark.parametrize("cash", [None, []])
+def test_split_cash_without_a_cash_list_keeps_everything(cash):
+    assert dp.split_cash(["VTI", "BIL"], cash) == (["VTI", "BIL"], [])

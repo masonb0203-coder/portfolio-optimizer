@@ -23,3 +23,11 @@ def test_app_runs_without_exception(monkeypatch):
     at.run()
     assert not at.exception, at.exception
     assert at.title[0].value == "Portfolio Optimizer"
+
+    # A cash fund typed into the universe is reported and left out.
+    box = at.sidebar.text_area[0]
+    box.set_value("ASSET_01\nASSET_02\nASSET_03\nASSET_04\nbil").run()
+    assert not at.exception, at.exception
+    assert any("bil" in i.value and "cash" in i.value for i in at.sidebar.info)
+    assert list(at.dataframe[0].value.index) == ["ASSET_01", "ASSET_02",
+                                                 "ASSET_03", "ASSET_04"]

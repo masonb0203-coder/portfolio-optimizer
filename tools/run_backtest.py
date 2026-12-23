@@ -8,10 +8,12 @@ same pair run_demo.py uses), and writes into --out:
 
     returns_<estimator>.csv   per-period simple returns in the column format
                               tools/engine_metrics.py reads (all oos = 1)
+    weights_<estimator>.csv   optimizer weights at each rebalance
     growth_<estimator>.png    growth of $1, optimizer vs equal weight
     provenance.json           config path and sha256, provider, tickers
-                              asked for, kept, missing at the source and
-                              dropped as stale, each ticker's first date,
+                              asked for, left out as cash, kept, missing at
+                              the source and dropped as stale, each ticker's
+                              first date,
                               panel span and sha256, rebalance count, the
                               run parameters, the price file's sha256 and
                               package versions
@@ -22,7 +24,8 @@ Usage:
         [--tickers-file universe.txt] [--end 2026-08-26] \\
         [--estimators lw_cc mp_clip] [--snapshot data/prices_snapshot.csv]
 
---snapshot saves the raw downloaded panel as a wide CSV. Re-running with
+--snapshot saves the raw downloaded panel as a wide CSV (cash tickers are not
+downloaded). Re-running with
 ``--provider csv --csv-path <snapshot>`` then reproduces the run without the
 network. The data/ folder is gitignored: do not commit vendor data.
 """
@@ -49,7 +52,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import engine_metrics  # noqa: E402
 import ragged  # noqa: E402
-from data_providers import clean_prices, make_provider  # noqa: E402
+from data_providers import clean_prices, make_provider, split_cash  # noqa: E402
 
 OPT_LABEL, EW_LABEL = "Phase 3 — BL Π, cap", "Equal Weight"
 
@@ -94,6 +97,9 @@ def main(argv: list[str] | None = None) -> int:
     csv_path = args.csv_path or cfg.get("csv_path")
     tickers = (_read_tickers(args.tickers_file) if args.tickers_file
                else list(cfg["tickers"]))
+    # Cash is represented by rf, not by a holding: see config.yaml.
+    requested = tickers
+    tickers, cash = split_cash(requested, cfg.get("cash_tickers"))
     estimators = args.estimators or [cfg.get("cov_estimator", "mp_clip")]
     lookback = int(cfg["lookback_years"])
     rf = float(cfg["rf"])
@@ -148,6 +154,11 @@ def main(argv: list[str] | None = None) -> int:
                       "optimizer": r_opt.values,
                       "equal_weight": r_ew.values,
                       "oos": 1}).to_csv(path, index=False)
+        log = logs[OPT_LABEL]
+        pd.DataFrame([r["weights"] for r in log], columns=panel.columns,
+                     index=pd.Index([r["date"].date().isoformat() for r in log],
+                                    name="rebalance")
+                     ).to_csv(out / f"weights_{est}.csv")
 
         fig, ax = plt.subplots(figsize=(10, 5), dpi=120)
         ax.plot(curves[OPT_LABEL].index, curves[OPT_LABEL].values, lw=1.8,
@@ -165,6 +176,7 @@ def main(argv: list[str] | None = None) -> int:
 
         runs[est] = {
             "returns_csv": path.name,
+            "weights_csv": f"weights_{est}.csv",
             "scored_first": str(r_opt.index[0].date()),
             "scored_last": str(r_opt.index[-1].date()),
             "scored_periods": int(len(r_opt)),
@@ -183,7 +195,8 @@ def main(argv: list[str] | None = None) -> int:
         "csv_sha256": _sha256(csv_path) if provider_name == "csv" else None,
         "snapshot": args.snapshot,
         "snapshot_sha256": _sha256(args.snapshot),
-        "tickers_requested": tickers,
+        "tickers_requested": requested,
+        "tickers_excluded_as_cash": cash,
         "tickers_in_panel": list(panel.columns),
         "tickers_missing_from_source": missing_from_source,
         "tickers_dropped_stale": [t for t in tickers if t not in panel.columns
