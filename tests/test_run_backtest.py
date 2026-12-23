@@ -43,6 +43,34 @@ def test_synthetic_run_writes_returns_and_provenance(tmp_path):
         assert (out / f"growth_{est}.png").is_file()
 
 
+def test_cash_tickers_are_left_out_for_every_leg(tmp_path):
+    csv = tmp_path / "prices.csv"
+    dp.SyntheticProvider(seed=7).get_prices(
+        TICKERS, "2019-01-01", "2024-06-28").to_csv(csv)
+    source = {"provider": "csv", "csv_path": str(csv)}
+    cfg = write_cfg(tmp_path, cash_tickers=["ASSET_02", "NOT_LISTED"], **source)
+    out = tmp_path / "out"
+    run_backtest.main(["--config", str(cfg), "--out", str(out), "--end",
+                       "2024-06-28", "--no-metrics"])
+    prov = json.loads((out / "provenance.json").read_text())
+    risky = [t for t in TICKERS if t != "ASSET_02"]
+    assert prov["tickers_requested"] == TICKERS
+    assert prov["tickers_excluded_as_cash"] == ["ASSET_02"]
+    assert prov["tickers_in_panel"] == risky
+    assert prov["tickers_dropped_stale"] == []
+    w = pd.read_csv(out / "weights_lw_cc.csv", index_col="rebalance")
+    assert list(w.columns) == risky
+    assert len(w) == prov["runs"]["lw_cc"]["rebalances"]
+
+    # Same run as a universe that never listed it, equal weight included.
+    cfg = write_cfg(tmp_path, tickers=risky, **source)
+    run_backtest.main(["--config", str(cfg), "--out", str(tmp_path / "b"),
+                       "--end", "2024-06-28", "--no-metrics"])
+    pd.testing.assert_frame_equal(
+        pd.read_csv(out / "returns_lw_cc.csv"),
+        pd.read_csv(tmp_path / "b" / "returns_lw_cc.csv"))
+
+
 def test_snapshot_then_csv_rerun_is_identical(tmp_path):
     cfg = write_cfg(tmp_path)
     snap = tmp_path / "data" / "snapshot.csv"

@@ -30,13 +30,13 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import engine_metrics  # noqa: E402
 import ragged  # noqa: E402
-from data_providers import SyntheticProvider, clean_prices  # noqa: E402
+from data_providers import SyntheticProvider, clean_prices, split_cash  # noqa: E402
 
 
 def main() -> int:
     cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
     bt = cfg["backtest"]
-    tickers = list(cfg["tickers"])
+    tickers, _ = split_cash(list(cfg["tickers"]), cfg.get("cash_tickers"))
 
     print("=== SYNTHETIC DATA DEMO: output describes generated paths, "
           "not real markets ===")

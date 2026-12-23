@@ -20,13 +20,19 @@ tickers:
   - ASSET_09
   - ASSET_10
 
+# Cash-like funds: never part of the risky universe, for the optimizer and for
+# equal weight alike. rf below already stands for cash, and a T-bill fund's
+# near-zero variance would take almost the whole inverse-variance prior. Add
+# any other T-bill or money-market fund you list (SGOV, SHV, ...).
+cash_tickers: [BIL]
+
 lookback_years: 8            # price history to load
-rf: 0.04                     # annual risk-free rate for Sharpe/objectives
+rf: 0.043                    # annual risk-free rate for Sharpe/objectives
 max_weight: 0.30             # per-position cap (long-only, fully invested)
 cov_estimator: lw_cc         # lw_cc (Ledoit-Wolf) | mp_clip (Marchenko-Pastur)
 
 backtest:
   train_days: 756            # rolling estimation window (trading days)
   rebal_days: 63             # rebalance every N trading days
-  transaction_cost: 0.0005   # per side, charged on one-way turnover
+  transaction_cost: 0.0005   # x one-way turnover (half the sum of |weight changes|)
   min_train_obs: 252         # price-days before an asset may receive weight

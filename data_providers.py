@@ -213,6 +213,21 @@ def clean_prices(prices: pd.DataFrame, *, ragged: bool = True,
     return out
 
 
+def split_cash(tickers: list[str], cash_tickers) -> tuple[list[str], list[str]]:
+    """``(risky, cash)``: tickers split by the config's ``cash_tickers``.
+
+    Case and a trailing ``.US`` are ignored, so ``bil`` and ``BIL.US`` match
+    ``BIL``. ``cash_tickers`` may be a list, one string, or None."""
+    def key(t: str) -> str:
+        return t.strip().upper().removesuffix(".US")
+
+    if isinstance(cash_tickers, str):
+        cash_tickers = [cash_tickers]
+    names = {key(t) for t in cash_tickers or []}
+    risky = [t for t in tickers if key(t) not in names]
+    return risky, [t for t in tickers if key(t) in names]
+
+
 def make_provider(name: str, *, csv_path: str | None = None,
                   seed: int = 7) -> DataProvider:
     name = name.strip().lower()

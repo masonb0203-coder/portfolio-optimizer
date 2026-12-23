@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 
 import optimizer
 import ragged
-from data_providers import clean_prices, make_provider
+from data_providers import clean_prices, make_provider, split_cash
 
 st.set_page_config(page_title="Portfolio Optimizer", layout="wide")
 
@@ -53,7 +53,12 @@ def main() -> None:
                     "not real markets.")
         tickers_text = st.text_area("Tickers (one per line)",
                                     "\n".join(cfg["tickers"]), height=180)
-        tickers = tuple(t.strip() for t in tickers_text.splitlines() if t.strip())
+        entered = [t.strip() for t in tickers_text.splitlines() if t.strip()]
+        risky, cash = split_cash(entered, cfg.get("cash_tickers"))
+        tickers = tuple(risky)
+        if cash:
+            st.info("Left out as cash (the risk-free rate stands for it): "
+                    + ", ".join(cash))
         lookback = st.slider("Lookback (years)", 2, 12, int(cfg["lookback_years"]))
         rf = st.number_input("Risk-free rate (annual)", 0.0, 0.15,
                              float(cfg["rf"]), 0.005, format="%.3f")
@@ -65,11 +70,11 @@ def main() -> None:
                                       (252, 504, 756, 1008), int(bt["train_days"]))
         rebal_days = st.select_slider("Rebalance every (days)",
                                       (21, 63, 126, 252), int(bt["rebal_days"]))
-        tc = st.number_input("Transaction cost per side", 0.0, 0.01,
+        tc = st.number_input("Transaction cost (× one-way turnover)", 0.0, 0.01,
                              float(bt["transaction_cost"]), 0.0005, format="%.4f")
 
     if len(tickers) < 2:
-        st.warning("Enter at least two tickers.")
+        st.warning("Enter at least two tickers that are not cash funds.")
         return
 
     try:
@@ -102,7 +107,7 @@ def main() -> None:
         ax.plot(chart["vol_raw"] * 100, chart["ret_raw"] * 100, lw=1.5,
                 label="Raw sample μ/Σ (uncapped)")
         ax.plot(chart["vol_bl"] * 100, chart["ret_bl"] * 100, lw=1.8,
-                label=f"BL equilibrium Π on cleaned Σ (cap {cap:.0%})")
+                label=f"BL equilibrium rf + Π on cleaned Σ (cap {cap:.0%})")
         m = p3["msr_metrics"]
         ax.scatter([m["volatility"] * 100], [m["return"] * 100], s=60, zorder=5,
                    label=f"Max-Sharpe portfolio (Sharpe {m['sharpe']:.2f})")
