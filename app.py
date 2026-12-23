@@ -80,8 +80,12 @@ def main() -> None:
         return
 
     rect = prices.dropna()
-    result = optimizer.run_optimization(rect, rf=rf, max_weight=cap,
-                                        cov_estimator=estimator)
+    result = optimizer.run_optimization(
+        rect, rf=rf, max_weight=cap, cov_estimator=estimator,
+        # Synthetic column names are not real symbols: skip the market-cap
+        # lookup. Other providers try it; a failed lookup falls back to an
+        # equal-weight prior with a warning (optimizer.bl_equilibrium).
+        market_caps=provider_name != "synthetic")
     tab_frontier, tab_weights, tab_backtest = st.tabs(
         ["Efficient frontier", "Weights", "Walk-forward back-test"])
 
@@ -126,7 +130,8 @@ def main() -> None:
             prices, train_days=train_days, rebal_days=rebal_days,
             transaction_cost=tc, max_weight=cap, rf=rf,
             min_train_obs=int(bt["min_train_obs"]),
-            include=(opt_label, ragged.ERC_LABEL, ew_label))
+            include=(opt_label, ragged.ERC_LABEL, ew_label),
+            cov_estimator=estimator)
         st.line_chart(pd.DataFrame({k: v for k, v in curves.items()}))
         rows = {k: optimizer.compute_metrics(v, rf) for k, v in curves.items()}
         table = pd.DataFrame(rows).T
